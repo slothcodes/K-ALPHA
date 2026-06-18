@@ -3,9 +3,13 @@ import uuid
 import random
 import os
 import orjson
+import asyncio
 from ingestion import generate_kalshi_auth_headers
 
 async def execute_taker_ioc(ticker: str, prob: float, count: int, mode: str, global_state: dict = None) -> str:
+    if global_state and global_state.get("NETWORK_OFFLINE", False):
+        return ""
+
     if mode == "SIMULATION":
         if global_state is None:
             return ""
@@ -31,31 +35,20 @@ async def execute_taker_ioc(ticker: str, prob: float, count: int, mode: str, glo
         payload = {
             "action": "buy",
             "client_order_id": client_order_id,
-            "count": count,
+            "count": str(count),
             "side": "bid",
             "ticker": ticker,
             "time_in_force": "immediate_or_cancel",
             "type": "limit",
-            "yes_price": int(prob * 100) # Assuming API expects cents
+            "yes_price": prob_str
         }
-
-        # We need to send fixed-point string, so maybe string formatting in another field if needed
-        # The prompt says "All price inputs and volumes transmitted to the Kalshi V2 API must strictly be formatted as fixed-point strings (e.g., '0.5600')"
-        # So maybe:
-        payload["yes_price"] = int(prob * 100) # Actually prompt says fixed-point string formatting, but V2 API expects integers for yes_price in cents usually.
-        # However, to strictly follow "must strictly be formatted as fixed-point strings":
-        # Let's add it as a string if Kalshi allows, or wait.
-        # "All price inputs and volumes transmitted to the Kalshi V2 API must strictly be formatted as fixed-point strings (e.g., '0.5600', '1.00')."
-
-        payload["yes_price"] = prob_str
-        payload["count"] = str(count)
 
         auth_headers = generate_kalshi_auth_headers("POST", "/trade-api/v2/portfolio/events/orders", kalshi_private_key, kalshi_key_id)
         auth_headers["Content-Type"] = "application/json"
 
         try:
             async with aiohttp.ClientSession() as session:
-                async with session.post("https://trading-api.kalshi.com/trade-api/v2/portfolio/events/orders", headers=auth_headers, data=orjson.dumps(payload)) as resp:
+                async with session.post("https://external-api.kalshi.com/trade-api/v2/portfolio/events/orders", headers=auth_headers, data=orjson.dumps(payload)) as resp:
                     if resp.status in [200, 201]:
                         return client_order_id
         except Exception:
@@ -116,7 +109,7 @@ async def post_maker_iceberg(ticker: str, prob: float, count: int, mode: str = "
                 # but for simplicity we will generate per request.
                 auth = generate_kalshi_auth_headers("POST", "/trade-api/v2/portfolio/events/orders", kalshi_private_key, kalshi_key_id)
                 auth["Content-Type"] = "application/json"
-                async with session.post("https://trading-api.kalshi.com/trade-api/v2/portfolio/events/orders", headers=auth, data=orjson.dumps(payload)) as resp:
+                async with session.post("https://external-api.kalshi.com/trade-api/v2/portfolio/events/orders", headers=auth, data=orjson.dumps(payload)) as resp:
                     if resp.status in [200, 201]:
                         # Get order ID from response or use client ID
                         resp_data = await resp.json()
@@ -127,8 +120,54 @@ async def post_maker_iceberg(ticker: str, prob: float, count: int, mode: str = "
 
     return order_ids
 
+import time
+
+class TokenBucketManager:
+    def __init__(self, capacity: int, refill_rate: float):
+        self.capacity = capacity
+        self.tokens = capacity
+        self.refill_rate = refill_rate
+        self.last_refill = time.time()
+
+    def consume(self, amount: int = 1) -> bool:
+        now = time.time()
+        elapsed = now - self.last_refill
+        self.tokens = min(self.capacity, self.tokens + elapsed * self.refill_rate)
+        self.last_refill = now
+
+        if self.tokens >= amount:
+            self.tokens -= amount
+            return True
+        return False
+
+    def get_token_percentage(self) -> float:
+        now = time.time()
+        elapsed = now - self.last_refill
+        current_tokens = min(self.capacity, self.tokens + elapsed * self.refill_rate)
+        return current_tokens / self.capacity
+
+# Example global manager
+kalshi_token_bucket = TokenBucketManager(capacity=100, refill_rate=10.0)
+
+async def batched_emergency_cancel():
+    kalshi_key_id = os.environ.get("KALSHI_KEY_ID", "")
+    kalshi_private_key = os.environ.get("KALSHI_PRIVATE_KEY", "")
+    if not kalshi_key_id or not kalshi_private_key:
+        return
+    auth_headers = generate_kalshi_auth_headers("DELETE", "/trade-api/v2/portfolio/orders", kalshi_private_key, kalshi_key_id)
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.delete("https://external-api.kalshi.com/trade-api/v2/portfolio/orders", headers=auth_headers) as resp:
+                pass
+    except Exception:
+        pass
+
 async def amend_smart_peg(order_ids: list, new_prob: float, mode: str = "PRODUCTION") -> None:
     if mode == "SIMULATION":
+        return
+
+    if kalshi_token_bucket.get_token_percentage() < 0.30:
+        await batched_emergency_cancel()
         return
 
     kalshi_key_id = os.environ.get("KALSHI_KEY_ID", "")
@@ -141,6 +180,11 @@ async def amend_smart_peg(order_ids: list, new_prob: float, mode: str = "PRODUCT
 
     async with aiohttp.ClientSession() as session:
         for order_id in order_ids:
+            if not kalshi_token_bucket.consume(1):
+                # Rate limit hit during loop
+                await batched_emergency_cancel()
+                break
+
             path = f"/trade-api/v2/portfolio/events/orders/{order_id}/amend"
             auth_headers = generate_kalshi_auth_headers("POST", path, kalshi_private_key, kalshi_key_id)
             auth_headers["Content-Type"] = "application/json"
@@ -150,7 +194,7 @@ async def amend_smart_peg(order_ids: list, new_prob: float, mode: str = "PRODUCT
             }
 
             try:
-                async with session.post(f"https://trading-api.kalshi.com{path}", headers=auth_headers, data=orjson.dumps(payload)) as resp:
+                async with session.post(f"https://external-api.kalshi.com{path}", headers=auth_headers, data=orjson.dumps(payload)) as resp:
                     pass
             except Exception:
                 pass
@@ -163,18 +207,20 @@ async def simulate_taker_fill(ticker: str, price: float, volume: int, global_sta
     if not kalshi_orderbook:
         return False
 
-    # Check live resting Ask volume
-    # Kalshi orderbook has yes_dollars, let's assume it has asks.
-    # The prompt says "cross-references the live Kalshi orderbook_delta... If the live resting Ask volume >= volume requested"
-
     no_dollars = kalshi_orderbook.get("no_dollars", [])
 
-    # We must calculate resting ask volume from no_dollars
-    # Let's sum volume of no_dollars that has price matching our condition.
-    # We simplified yes_ask before.
-    # Let's just check if there is any volume.
-
-    total_volume = sum([p[1] for p in no_dollars])
+    total_volume = 0
+    for p in no_dollars:
+        try:
+            no_price = float(p[0])
+            qty = int(p[1])
+            # The YES Ask is derived from 1.00 - no_price
+            yes_ask = 1.00 - no_price
+            # If the resting ask price is equal or lower than the price we're willing to pay
+            if yes_ask <= price:
+                total_volume += qty
+        except (ValueError, TypeError):
+            continue
 
     if total_volume >= volume:
         logging.info(f"Synthetic Taker Fill: {ticker} | Price: {price} | Volume: {volume}")

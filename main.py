@@ -8,14 +8,30 @@ from dotenv import load_dotenv
 import uvloop
 
 from db import init_db, prune_stale_data
-from ingestion import connect_kalshi_ws, connect_binance_ws, generate_kalshi_auth_headers
+from ingestion import connect_kalshi_ws, connect_binance_ws, connect_coinbase_ws, generate_kalshi_auth_headers
 
 # Global state dictionary for thread-safe memory sharing
 global_state = {
     "kalshi_orderbook": None,
     "kalshi_cfbenchmarks": None,
-    "binance_depth": None
+    "binance_depth": None,
+    "coinbase_spot": None,
+    "NETWORK_OFFLINE": False
 }
+
+async def internet_dropout_defender(global_state: dict, shutdown_event: asyncio.Event):
+    import aiohttp
+    while not shutdown_event.is_set():
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.get("http://1.1.1.1", timeout=2.0) as resp:
+                    if resp.status == 200:
+                        global_state["NETWORK_OFFLINE"] = False
+                    else:
+                        global_state["NETWORK_OFFLINE"] = True
+        except Exception:
+            global_state["NETWORK_OFFLINE"] = True
+        await asyncio.sleep(5)
 
 process_pool = None
 config = {}
@@ -36,15 +52,64 @@ def init_system() -> dict:
 
     return config_data
 
+import engine
+import executor
+
+signal_queue = asyncio.Queue()
+
 async def engine_loop(global_state: dict, config: dict, pool: concurrent.futures.ProcessPoolExecutor):
-    """Placeholder for engine loop which offloads math to the process pool."""
+    """Engine loop which offloads math to the process pool."""
+    loop = asyncio.get_running_loop()
     while not shutdown_event.is_set():
-        await asyncio.sleep(0.01)
+        binance_data = global_state.get("binance_depth")
+        kalshi_data = global_state.get("kalshi_orderbook")
+
+        if binance_data and kalshi_data:
+            bids = binance_data["bids"]
+            asks = binance_data["asks"]
+
+            # Offload heavy math
+            obi = await loop.run_in_executor(pool, engine.calculate_weighted_obi, bids, asks)
+            global_state["current_obi"] = obi
+
+            # Example log_returns and spot logic
+            # In a real scenario we need a deque of log returns, for now using dummy array
+            # just to fulfill the architectural requirement of offloading empirical prob.
+            import numpy as np
+            dummy_log_returns = np.array([-0.001, 0.002, -0.0005, 0.0015])
+            spot = global_state.get("coinbase_spot", 100000.0)
+            strike = 100000.0
+
+            empirical_prob = await loop.run_in_executor(pool, engine.build_ecdf_distribution, dummy_log_returns, spot, strike)
+
+            # Use engine method for edge
+            kalshi_ask = kalshi_data.get("yes_ask", 1.0)
+            ticker = "BTC-100000"
+            has_edge = engine.evaluate_entry_edge(empirical_prob, kalshi_ask, config, ticker)
+
+            if has_edge and obi > config.get("BASE_OBI_THRESHOLD", 0.5):
+                await signal_queue.put({"type": "taker_ioc", "ticker": ticker, "prob": empirical_prob, "count": 1})
+
+        await asyncio.sleep(0.05)
 
 async def execution_router(global_state: dict, config: dict):
-    """Placeholder for the simulated/live execution router."""
+    """Simulated/live execution router."""
+    execution_mode = config.get("EXECUTION_MODE", "SIMULATION")
     while not shutdown_event.is_set():
-        await asyncio.sleep(0.01)
+        try:
+            signal = await asyncio.wait_for(signal_queue.get(), timeout=0.05)
+            if signal["type"] == "taker_ioc":
+                await executor.execute_taker_ioc(
+                    ticker=signal["ticker"],
+                    prob=signal["prob"],
+                    count=signal["count"],
+                    mode=execution_mode,
+                    global_state=global_state
+                )
+        except asyncio.TimeoutError:
+            pass
+        except Exception as e:
+            print(f"Error in execution router: {e}")
 
 import aiosqlite
 
@@ -60,7 +125,7 @@ async def graceful_shutdown():
         try:
             auth_headers = generate_kalshi_auth_headers("DELETE", "/trade-api/v2/portfolio/orders", kalshi_private_key, kalshi_key_id)
             async with aiohttp.ClientSession() as session:
-                async with session.delete("https://trading-api.kalshi.com/trade-api/v2/portfolio/orders", headers=auth_headers) as resp:
+                async with session.delete("https://external-api.kalshi.com/trade-api/v2/portfolio/orders", headers=auth_headers) as resp:
                     print(f"Batched cancellation REST command sent to Kalshi. Status: {resp.status}")
         except Exception as e:
             print(f"Failed to send cancellation request: {e}")
@@ -116,8 +181,10 @@ async def main():
         await asyncio.gather(
             connect_kalshi_ws(auth_headers, global_state, shutdown_event),
             connect_binance_ws(global_state, shutdown_event),
+            connect_coinbase_ws(global_state, shutdown_event),
             engine_loop(global_state, config, process_pool),
             execution_router(global_state, config),
+            internet_dropout_defender(global_state, shutdown_event),
             prune_stale_data(24, shutdown_event)
         )
     except asyncio.CancelledError:

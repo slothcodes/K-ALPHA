@@ -132,3 +132,49 @@ def parse_binance_depth(raw_message: bytes, global_state: dict) -> None:
         "bids": bids_arr,
         "asks": asks_arr
     }
+
+async def connect_coinbase_ws(global_state: dict, shutdown_event: asyncio.Event) -> None:
+    uri = "wss://advanced-trade-ws.coinbase.com"
+    async for websocket in websockets.connect(uri):
+        if shutdown_event.is_set():
+            break
+        try:
+            subscribe_msg = {
+                "type": "subscribe",
+                "product_ids": ["BTC-USD"],
+                "channel": "level2"
+            }
+            await websocket.send(orjson.dumps(subscribe_msg).decode('utf-8'))
+
+            while not shutdown_event.is_set():
+                try:
+                    message = await asyncio.wait_for(websocket.recv(), timeout=1.0)
+                    parse_coinbase_depth(message, global_state)
+                except asyncio.TimeoutError:
+                    continue
+        except websockets.ConnectionClosed:
+            break
+        except Exception as e:
+            print(f"Coinbase WS error: {e}")
+            break
+
+def parse_coinbase_depth(raw_message: bytes, global_state: dict) -> None:
+    payload = orjson.loads(raw_message)
+    events = payload.get("events", [])
+    for event in events:
+        updates = event.get("updates", [])
+        if not updates:
+            continue
+
+        # Look for the top of book spot price. Let's just track the first update as spot or keep a simplified view.
+        # Often we just want the highest bid or lowest ask, we can estimate spot from the first update.
+        # The prompt says "parse the top-of-book spot price and write it to global_state".
+        for update in updates:
+            # We can use the first price as the spot or specifically look for bids/asks if we wanted.
+            try:
+                price = float(update.get("price_level", 0.0))
+                if price > 0:
+                    global_state["coinbase_spot"] = price
+                    break # Just take the first valid price as a quick spot proxy
+            except ValueError:
+                pass
