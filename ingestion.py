@@ -4,6 +4,7 @@ import time
 import orjson
 import numpy as np
 import websockets
+import aiohttp
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
@@ -178,3 +179,19 @@ def parse_coinbase_depth(raw_message: bytes, global_state: dict) -> None:
                     break # Just take the first valid price as a quick spot proxy
             except ValueError:
                 pass
+
+async def fetch_historical_returns() -> np.ndarray:
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get("https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=15m&limit=1000") as resp:
+                if resp.status == 200:
+                    data = await resp.read()
+                    payload = orjson.loads(data)
+                    closes = [float(kline[4]) for kline in payload]
+                    prices = np.array(closes, dtype=float)
+                    if len(prices) > 1:
+                        return np.log(prices[1:] / prices[:-1])
+    except Exception:
+        pass
+
+    return np.array([-0.001, 0.001])

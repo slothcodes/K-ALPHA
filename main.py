@@ -8,7 +8,7 @@ from dotenv import load_dotenv
 import uvloop
 
 from db import init_db, prune_stale_data
-from ingestion import connect_kalshi_ws, connect_binance_ws, connect_coinbase_ws, generate_kalshi_auth_headers
+from ingestion import connect_kalshi_ws, connect_binance_ws, connect_coinbase_ws, generate_kalshi_auth_headers, fetch_historical_returns
 
 # Global state dictionary for thread-safe memory sharing
 global_state = {
@@ -60,6 +60,9 @@ signal_queue = asyncio.Queue()
 async def engine_loop(global_state: dict, config: dict, pool: concurrent.futures.ProcessPoolExecutor):
     """Engine loop which offloads math to the process pool."""
     loop = asyncio.get_running_loop()
+
+    historical_log_returns = await fetch_historical_returns()
+
     while not shutdown_event.is_set():
         binance_data = global_state.get("binance_depth")
         kalshi_data = global_state.get("kalshi_orderbook")
@@ -72,15 +75,10 @@ async def engine_loop(global_state: dict, config: dict, pool: concurrent.futures
             obi = await loop.run_in_executor(pool, engine.calculate_weighted_obi, bids, asks)
             global_state["current_obi"] = obi
 
-            # Example log_returns and spot logic
-            # In a real scenario we need a deque of log returns, for now using dummy array
-            # just to fulfill the architectural requirement of offloading empirical prob.
-            import numpy as np
-            dummy_log_returns = np.array([-0.001, 0.002, -0.0005, 0.0015])
             spot = global_state.get("coinbase_spot", 100000.0)
             strike = 100000.0
 
-            empirical_prob = await loop.run_in_executor(pool, engine.build_ecdf_distribution, dummy_log_returns, spot, strike)
+            empirical_prob = await loop.run_in_executor(pool, engine.build_ecdf_distribution, historical_log_returns, spot, strike)
 
             # Use engine method for edge
             kalshi_ask = kalshi_data.get("yes_ask", 1.0)
