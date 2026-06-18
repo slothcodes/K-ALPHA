@@ -4,9 +4,28 @@ import time
 import orjson
 import numpy as np
 import websockets
+import aiohttp
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
+
+async def fetch_historical_returns() -> np.ndarray:
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get("https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=15m&limit=1000") as response:
+                response.raise_for_status()
+                data_bytes = await response.read()
+                klines = orjson.loads(data_bytes)
+
+                # Extract closing prices at index 4
+                close_prices = np.array([float(kline[4]) for kline in klines])
+
+                # Calculate log returns
+                log_returns = np.log(close_prices[1:] / close_prices[:-1])
+                return log_returns
+    except Exception as e:
+        print(f"Error fetching historical returns: {e}")
+        return np.array([-0.001, 0.001])
 
 def generate_kalshi_auth_headers(method: str, path: str, private_key_str: str, key_id: str) -> dict:
     timestamp = str(int(time.time() * 1000))
