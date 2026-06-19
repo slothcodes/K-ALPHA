@@ -80,8 +80,9 @@ async def engine_loop(global_state: dict, config: dict, pool: concurrent.futures
     while not shutdown_event.is_set():
         binance_data = global_state.get("binance_depth")
         kalshi_data = global_state.get("kalshi_orderbook")
+        spot = global_state.get("coinbase_spot", 0.0)
 
-        if binance_data and kalshi_data:
+        if binance_data and kalshi_data and spot > 0.0:
             bids = binance_data["bids"]
             asks = binance_data["asks"]
 
@@ -89,11 +90,7 @@ async def engine_loop(global_state: dict, config: dict, pool: concurrent.futures
             obi = await loop.run_in_executor(pool, engine.calculate_weighted_obi, bids, asks)
             global_state["current_obi"] = obi
 
-            # Example log_returns and spot logic
-            # In a real scenario we need a deque of log returns, for now using dummy array
-            # just to fulfill the architectural requirement of offloading empirical prob.
             import numpy as np
-            spot = global_state.get("coinbase_spot", 100000.0)
             strike = global_state.get("target_strike", 100000.0)
             ticker = global_state.get("target_ticker", "DEFAULT")
 
