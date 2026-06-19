@@ -166,10 +166,13 @@ async def terminal_ui_loop(global_state: dict, config: dict):
             obi_color = "green" if current_obi >= 0 else "red"
             obi_text = f"[{obi_color}]{current_obi:.4f}[/{obi_color}]"
 
+            ticker = global_state.get("target_ticker", "LOADING...")
+
             market_text = (
+                f"Target Market: {ticker}\n"
                 f"Current OBI: {obi_text}\n"
                 f"Binance Spot: {coinbase_spot:.2f}\n"
-                f"Kalshi YES Ask: {kalshi_ask:.4f}"
+                f"Kalshi YES Ask: {kalshi_ask:.4f}\n"
             )
             layout["market_data"].update(Panel(market_text, title="Live Market Data"))
 
