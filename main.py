@@ -19,7 +19,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 from db import init_db, prune_stale_data
-from ingestion import connect_kalshi_ws, connect_binance_ws, connect_coinbase_ws, generate_kalshi_auth_headers, fetch_historical_returns
+from ingestion import connect_kalshi_ws, connect_binance_ws, connect_coinbase_ws, generate_kalshi_auth_headers, fetch_historical_returns, fetch_active_btc_market
 
 # Global state dictionary for thread-safe memory sharing
 global_state = {
@@ -28,7 +28,9 @@ global_state = {
     "binance_depth": None,
     "coinbase_spot": 0.0,
     "current_obi": 0.0,
-    "NETWORK_OFFLINE": False
+    "NETWORK_OFFLINE": False,
+    "target_ticker": "",
+    "target_strike": 0.0
 }
 
 async def internet_dropout_defender(global_state: dict, shutdown_event: asyncio.Event):
@@ -92,13 +94,13 @@ async def engine_loop(global_state: dict, config: dict, pool: concurrent.futures
             # just to fulfill the architectural requirement of offloading empirical prob.
             import numpy as np
             spot = global_state.get("coinbase_spot", 100000.0)
-            strike = 100000.0
+            strike = global_state.get("target_strike", 100000.0)
+            ticker = global_state.get("target_ticker", "DEFAULT")
 
             empirical_prob = await loop.run_in_executor(pool, engine.build_ecdf_distribution, historical_log_returns, spot, strike)
 
             # Use engine method for edge
             kalshi_ask = kalshi_data.get("yes_ask", 1.0)
-            ticker = "BTC-100000"
             has_edge = engine.evaluate_entry_edge(empirical_prob, kalshi_ask, config, ticker)
 
             if has_edge and obi > config.get("BASE_OBI_THRESHOLD", 0.5):
@@ -247,6 +249,11 @@ async def main():
 
     kalshi_key_id = os.environ.get("KALSHI_KEY_ID")
     kalshi_private_key = os.environ.get("KALSHI_PRIVATE_KEY")
+
+    if kalshi_key_id and kalshi_private_key:
+        ticker, strike = await fetch_active_btc_market(kalshi_private_key, kalshi_key_id)
+        global_state["target_ticker"] = ticker
+        global_state["target_strike"] = strike
 
     # Avoid crashing if keys are missing in test
     if kalshi_key_id and kalshi_private_key:

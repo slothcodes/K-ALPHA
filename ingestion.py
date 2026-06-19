@@ -28,6 +28,26 @@ async def fetch_historical_returns() -> np.ndarray:
         logging.error("Error fetching historical returns", exc_info=True)
         return np.array([-0.001, 0.001])
 
+async def fetch_active_btc_market(private_key_str: str, key_id: str) -> tuple[str, float]:
+    try:
+        path = "/trade-api/v2/markets?series_ticker=KXBTC&status=open&limit=5"
+        headers = generate_kalshi_auth_headers("GET", path, private_key_str, key_id)
+
+        async with aiohttp.ClientSession() as session:
+            async with session.get(f"https://external-api.kalshi.com{path}", headers=headers) as resp:
+                resp.raise_for_status()
+                data = await resp.json()
+                markets = data.get("markets", [])
+                if not markets:
+                    raise ValueError("No active markets found")
+                first_market = markets[0]
+                ticker = first_market.get("ticker", "KXBTC-DEFAULT")
+                strike = float(first_market.get("floor_strike", first_market.get("strike", 100000.0)))
+                return ticker, strike
+    except Exception as e:
+        logging.error("Error fetching active BTC market", exc_info=True)
+        return "KXBTC-DEFAULT", 100000.0
+
 def generate_kalshi_auth_headers(method: str, path: str, private_key_str: str, key_id: str) -> dict:
     timestamp = str(int(time.time() * 1000))
     msg_string = timestamp + method + path
@@ -64,7 +84,7 @@ async def connect_kalshi_ws(auth_headers: dict, global_state: dict, shutdown_eve
                 "cmd": "subscribe",
                 "params": {
                     "channels": ["orderbook_delta", "cfbenchmarks_value"],
-                    "market_tickers": ["BTC-100000"]
+                    "market_tickers": [global_state.get("target_ticker", "BTC-100000")]
                 }
             }
             await websocket.send(orjson.dumps(subscribe_msg).decode('utf-8'))
