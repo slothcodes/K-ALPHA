@@ -19,7 +19,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 from db import init_db, prune_stale_data
-from ingestion import connect_kalshi_ws, connect_binance_ws, connect_coinbase_ws, generate_kalshi_auth_headers, fetch_historical_returns, fetch_active_btc_market
+from ingestion import connect_kalshi_ws, connect_binance_ws, generate_kalshi_auth_headers, fetch_historical_returns, fetch_active_btc_market
 
 # Global state dictionary for thread-safe memory sharing
 global_state = {
@@ -80,28 +80,35 @@ async def engine_loop(global_state: dict, config: dict, pool: concurrent.futures
     while not shutdown_event.is_set():
         binance_data = global_state.get("binance_depth")
         kalshi_data = global_state.get("kalshi_orderbook")
-        spot = global_state.get("coinbase_spot", 0.0)
 
-        if binance_data and kalshi_data and spot > 0.0:
+        if binance_data and kalshi_data:
             bids = binance_data["bids"]
             asks = binance_data["asks"]
 
-            # Offload heavy math
-            obi = await loop.run_in_executor(pool, engine.calculate_weighted_obi, bids, asks)
-            global_state["current_obi"] = obi
+            # Derive Spot from Binance Top-of-Book
+            if len(bids) > 0 and len(asks) > 0:
+                spot = (bids[0][0] + asks[0][0]) / 2.0
+                global_state["coinbase_spot"] = spot
+            else:
+                spot = 0.0
 
-            import numpy as np
-            strike = global_state.get("target_strike", 100000.0)
-            ticker = global_state.get("target_ticker", "DEFAULT")
+            if spot > 0.0:
+                # Offload heavy math
+                obi = await loop.run_in_executor(pool, engine.calculate_weighted_obi, bids, asks)
+                global_state["current_obi"] = obi
 
-            empirical_prob = await loop.run_in_executor(pool, engine.build_ecdf_distribution, historical_log_returns, spot, strike)
+                import numpy as np
+                strike = global_state.get("target_strike", 100000.0)
+                ticker = global_state.get("target_ticker", "DEFAULT")
 
-            # Use engine method for edge
-            kalshi_ask = kalshi_data.get("yes_ask", 1.0)
-            has_edge = engine.evaluate_entry_edge(empirical_prob, kalshi_ask, config, ticker)
+                empirical_prob = await loop.run_in_executor(pool, engine.build_ecdf_distribution, historical_log_returns, spot, strike)
 
-            if has_edge and obi > config.get("BASE_OBI_THRESHOLD", 0.5):
-                await signal_queue.put({"type": "taker_ioc", "ticker": ticker, "prob": empirical_prob, "count": 1})
+                # Use engine method for edge
+                kalshi_ask = kalshi_data.get("yes_ask", 1.0)
+                has_edge = engine.evaluate_entry_edge(empirical_prob, kalshi_ask, config, ticker)
+
+                if has_edge and obi > config.get("BASE_OBI_THRESHOLD", 0.5):
+                    await signal_queue.put({"type": "taker_ioc", "ticker": ticker, "prob": empirical_prob, "count": 1})
 
         await asyncio.sleep(0.05)
 
@@ -160,7 +167,7 @@ async def terminal_ui_loop(global_state: dict, config: dict):
 
             market_text = (
                 f"Current OBI: {obi_text}\n"
-                f"Coinbase Spot: {coinbase_spot:.2f}\n"
+                f"Binance Spot: {coinbase_spot:.2f}\n"
                 f"Kalshi YES Ask: {kalshi_ask:.4f}"
             )
             layout["market_data"].update(Panel(market_text, title="Live Market Data"))
@@ -265,7 +272,6 @@ async def main():
         await asyncio.gather(
             connect_kalshi_ws(auth_headers, global_state, shutdown_event),
             connect_binance_ws(global_state, shutdown_event),
-            connect_coinbase_ws(global_state, shutdown_event),
             engine_loop(global_state, config, process_pool),
             execution_router(global_state, config),
             internet_dropout_defender(global_state, shutdown_event),
