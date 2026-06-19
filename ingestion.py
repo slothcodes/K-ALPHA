@@ -60,12 +60,11 @@ async def fetch_active_btc_market(private_key_str: str, key_id: str) -> tuple[st
         if not all_markets:
             raise ValueError("No active markets found")
 
-        # Filter for strictly 15-minute/intraday contracts (date part > 7 characters)
+        # Filter for strictly 15-minute/intraday contracts
         intraday_markets = []
         for m in all_markets:
             ticker = m.get("ticker", "")
             parts = ticker.split("-")
-            # Example: KXBTC-26JUN1910-T...
             if len(parts) >= 2 and len(parts[1]) > 7:
                 if m.get("close_time"):
                     intraday_markets.append(m)
@@ -73,22 +72,18 @@ async def fetch_active_btc_market(private_key_str: str, key_id: str) -> tuple[st
         if not intraday_markets:
             intraday_markets = all_markets
 
-        # Sort by close_time to find the FRONT-MOST expiry window
+        # Sort by close_time to isolate the FRONT-MOST expiry window
         intraday_markets.sort(key=lambda x: x.get("close_time", ""))
         earliest_close_time = intraday_markets[0].get("close_time")
-
-        # Isolate only the contracts expiring in that exact active window
         front_markets = [m for m in intraday_markets if m.get("close_time") == earliest_close_time]
 
         # Find ATM match specifically among these highly active front-markets
         closest_market = None
         min_diff = float("inf")
         for m in front_markets:
-            ticker = m.get("ticker", "")
             strike_val = m.get("floor_strike", m.get("strike"))
-
             if strike_val is None:
-                parts = ticker.split("-T")
+                parts = m.get("ticker", "").split("-T")
                 if len(parts) == 2:
                     try:
                         strike_val = float(parts[1])
@@ -101,7 +96,7 @@ async def fetch_active_btc_market(private_key_str: str, key_id: str) -> tuple[st
             diff = abs(strike - spot)
             if diff < min_diff:
                 min_diff = diff
-                closest_market = (ticker, strike)
+                closest_market = (m.get("ticker"), strike)
 
         if closest_market:
             return closest_market[0], closest_market[1]
@@ -169,54 +164,52 @@ def parse_kalshi_payload(raw_message: bytes, global_state: dict) -> None:
     payload = orjson.loads(raw_message)
     msg_type = payload.get("type")
 
-    if msg_type in ["orderbook_delta", "orderbook_snapshot"]:
+    if msg_type == "orderbook_snapshot":
         msg = payload.get("msg", {})
-        yes_dollars = msg.get("yes_dollars_fp", msg.get("yes_dollars", []))
         no_dollars = msg.get("no_dollars_fp", msg.get("no_dollars", []))
 
-        if msg_type == "orderbook_snapshot":
-            global_state["kalshi_no_book"].clear()
-            for p in no_dollars:
-                try:
-                    price_float = float(p[0])
-                    qty_float = float(p[1])
-                    global_state["kalshi_no_book"][price_float] = qty_float
-                except (ValueError, TypeError, IndexError):
-                    continue
+        global_state["kalshi_no_book"].clear()
+        for p in no_dollars:
+            try:
+                global_state["kalshi_no_book"][float(p[0])] = float(p[1])
+            except (ValueError, TypeError, IndexError):
+                continue
 
-        elif msg_type == "orderbook_delta":
-            for p in no_dollars:
-                try:
-                    price_float = float(p[0])
-                    qty_float = float(p[1])
-                    if qty_float == 0:
-                        global_state["kalshi_no_book"].pop(price_float, None)
-                    else:
-                        global_state["kalshi_no_book"][price_float] = qty_float
-                except (ValueError, TypeError, IndexError):
-                    continue
+    elif msg_type == "orderbook_delta":
+        msg = payload.get("msg", {})
+        if msg.get("side") == "no":
+            try:
+                price = float(msg.get("price_dollars", msg.get("price")))
+                delta = float(msg.get("delta_fp", msg.get("delta", 0)))
 
-        # Calculate YES Ask from resting NO Bids
+                current = global_state["kalshi_no_book"].get(price, 0.0)
+                new_qty = current + delta
+
+                if new_qty <= 0:
+                    global_state["kalshi_no_book"].pop(price, None)
+                else:
+                    global_state["kalshi_no_book"][price] = new_qty
+            except (ValueError, TypeError):
+                pass
+
+    if msg_type in ["orderbook_snapshot", "orderbook_delta"]:
         no_book = global_state.get("kalshi_no_book", {})
-        if no_book:
-            max_no_bid = max(no_book.keys())
-            yes_ask = 1.00 - max_no_bid
-        else:
-            yes_ask = 1.00
+        yes_ask = 1.00 - max(no_book.keys()) if no_book else 1.00
+
+        # Rebuild depth array for the execution router
+        live_no_dollars = [[str(k), str(int(v))] for k, v in no_book.items()]
 
         global_state["kalshi_orderbook"] = {
             "timestamp": time.time(),
             "yes_ask": yes_ask,
-            "yes_dollars": yes_dollars,
-            "no_dollars": no_dollars
+            "no_dollars": live_no_dollars
         }
+
     elif msg_type == "cfbenchmarks_value":
         global_state["kalshi_cfbenchmarks"] = {
             "timestamp": time.time(),
             "value": payload.get("msg", {}).get("value")
         }
-    else:
-        logging.info(f"Kalshi payload: {payload}")
 
 
 async def connect_binance_ws(global_state: dict, shutdown_event: asyncio.Event) -> None:
