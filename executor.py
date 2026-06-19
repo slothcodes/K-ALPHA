@@ -223,7 +223,7 @@ async def simulate_taker_fill(ticker: str, price: float, volume: int, global_sta
             continue
 
     if total_volume >= volume:
-        logging.info(f"Synthetic Taker Fill: {ticker} | Price: {price} | Volume: {volume}")
+# logging.info(f"Synthetic Taker Fill: {ticker} | Price: {price} | Volume: {volume}")
         return True
 
     return False
