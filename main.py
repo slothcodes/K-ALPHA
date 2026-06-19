@@ -6,6 +6,11 @@ import yaml
 import concurrent.futures
 from dotenv import load_dotenv
 
+from rich.live import Live
+from rich.layout import Layout
+from rich.panel import Panel
+from rich.table import Table
+
 from db import init_db, prune_stale_data
 from ingestion import connect_kalshi_ws, connect_binance_ws, connect_coinbase_ws, generate_kalshi_auth_headers, fetch_historical_returns
 
@@ -109,12 +114,78 @@ async def execution_router(global_state: dict, config: dict):
         except asyncio.TimeoutError:
             pass
         except Exception as e:
-            print(f"Error in execution router: {e}")
+# print(f"Error in execution router: {e}")
+            pass
 
 import aiosqlite
 
+async def terminal_ui_loop(global_state: dict, config: dict):
+    layout = Layout()
+    layout.split_column(
+        Layout(name="header", size=3),
+        Layout(name="market_data", size=7),
+        Layout(name="ledger")
+    )
+
+    with Live(layout, refresh_per_second=4) as live:
+        last_db_query_time = 0
+        gross_pnl = 0.0
+        num_trades = 0
+
+        while not shutdown_event.is_set():
+            # 1. Header
+            exec_mode = config.get("EXECUTION_MODE", "SIMULATION")
+            network_offline = global_state.get("NETWORK_OFFLINE", False)
+            network_status = "[red]OFFLINE[/red]" if network_offline else "[green]ONLINE[/green]"
+            header_text = f"Mode: {exec_mode} | Network: {network_status}"
+            layout["header"].update(Panel(header_text, title="Kalshi Trading Bot"))
+
+            # 2. Market Data
+            current_obi = global_state.get("current_obi", 0.0)
+            coinbase_spot = global_state.get("coinbase_spot", 0.0)
+
+            kalshi_ask = 0.0
+            if global_state.get("kalshi_orderbook"):
+                kalshi_ask = global_state["kalshi_orderbook"].get("yes_ask", 0.0)
+
+            obi_color = "green" if current_obi >= 0 else "red"
+            obi_text = f"[{obi_color}]{current_obi:.4f}[/{obi_color}]"
+
+            market_text = (
+                f"Current OBI: {obi_text}\n"
+                f"Coinbase Spot: {coinbase_spot:.2f}\n"
+                f"Kalshi YES Ask: {kalshi_ask:.4f}"
+            )
+            layout["market_data"].update(Panel(market_text, title="Live Market Data"))
+
+            # 3. Performance Ledger
+            current_time = asyncio.get_event_loop().time()
+            if current_time - last_db_query_time >= 2.0:
+                last_db_query_time = current_time
+                try:
+                    import aiosqlite
+                    async with aiosqlite.connect("file:trade_log.db?mode=ro", uri=True) as db:
+                        async with db.execute("SELECT sum(exit_price - entry_price), count(*) FROM trade_log WHERE environment = ?", (exec_mode,)) as cursor:
+                            row = await cursor.fetchone()
+                            if row and row[0] is not None:
+                                gross_pnl = row[0]
+                                num_trades = row[1]
+                except Exception:
+                    pass
+
+            table = Table(title="Performance Ledger")
+            table.add_column("Metric", justify="right", style="cyan", no_wrap=True)
+            table.add_column("Value", style="magenta")
+            table.add_row("Gross PnL", f"${gross_pnl:.2f}")
+            table.add_row("Executed Trades", str(num_trades))
+
+            layout["ledger"].update(Panel(table, title="Ledger"))
+
+            await asyncio.sleep(0.25)
+
+
 async def graceful_shutdown():
-    print("Initiating graceful shutdown...")
+# print("Initiating graceful shutdown...")
 
     # Send a batched cancellation REST command to Kalshi to clear the book
     import aiohttp
@@ -126,14 +197,17 @@ async def graceful_shutdown():
             auth_headers = generate_kalshi_auth_headers("DELETE", "/trade-api/v2/portfolio/orders", kalshi_private_key, kalshi_key_id)
             async with aiohttp.ClientSession() as session:
                 async with session.delete("https://external-api.kalshi.com/trade-api/v2/portfolio/orders", headers=auth_headers) as resp:
-                    print(f"Batched cancellation REST command sent to Kalshi. Status: {resp.status}")
+# print(f"Batched cancellation REST command sent to Kalshi. Status: {resp.status}")
+                    pass
         except Exception as e:
-            print(f"Failed to send cancellation request: {e}")
+# print(f"Failed to send cancellation request: {e}")
+            pass
     else:
-        print("No Kalshi keys found. Skipping batched cancellation.")
+# print("No Kalshi keys found. Skipping batched cancellation.")
+        pass
 
     if process_pool:
-        print("Shutting down process pool...")
+# print("Shutting down process pool...")
         # Cleanly join multiprocess workers without blocking the async event loop
         await asyncio.to_thread(process_pool.shutdown, wait=True)
 
@@ -141,14 +215,15 @@ async def graceful_shutdown():
     try:
         async with aiosqlite.connect("trade_log.db") as db:
             await db.execute("PRAGMA wal_checkpoint(TRUNCATE);")
-            print("Flushed SQLite WAL queue.")
+# print("Flushed SQLite WAL queue.")
     except Exception as e:
-        print(f"Error flushing WAL: {e}")
+# print(f"Error flushing WAL: {e}")
+        pass
 
-    print("Shutdown complete.")
+# print("Shutdown complete.")
 
 def shutdown_handler(sig=None):
-    print(f"Received signal {sig}. Flagging shutdown...")
+# print(f"Received signal {sig}. Flagging shutdown...")
     if shutdown_event:
         shutdown_event.set()
 
@@ -175,7 +250,7 @@ async def main():
     else:
         auth_headers = {}
 
-    print(f"Starting Kalshi trading bot in {config.get('EXECUTION_MODE')} mode...")
+# print(f"Starting Kalshi trading bot in {config.get('EXECUTION_MODE')} mode...")
 
     # Start the core tasks
     try:
@@ -186,7 +261,8 @@ async def main():
             engine_loop(global_state, config, process_pool),
             execution_router(global_state, config),
             internet_dropout_defender(global_state, shutdown_event),
-            prune_stale_data(24, shutdown_event)
+            prune_stale_data(24, shutdown_event),
+            terminal_ui_loop(global_state, config)
         )
     except asyncio.CancelledError:
         pass

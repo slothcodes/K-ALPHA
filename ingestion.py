@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives.serialization import load_pem_private_key
 async def fetch_historical_returns() -> np.ndarray:
     try:
         async with aiohttp.ClientSession() as session:
-            async with session.get("https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=15m&limit=1000") as response:
+            async with session.get("https://api.binance.us/api/v3/klines?symbol=BTCUSDT&interval=15m&limit=1000") as response:
                 response.raise_for_status()
                 data_bytes = await response.read()
                 klines = orjson.loads(data_bytes)
@@ -24,7 +24,7 @@ async def fetch_historical_returns() -> np.ndarray:
                 log_returns = np.log(close_prices[1:] / close_prices[:-1])
                 return log_returns
     except Exception as e:
-        print(f"Error fetching historical returns: {e}")
+# print(f"Error fetching historical returns: {e}")
         return np.array([-0.001, 0.001])
 
 def generate_kalshi_auth_headers(method: str, path: str, private_key_str: str, key_id: str) -> dict:
@@ -53,7 +53,7 @@ def generate_kalshi_auth_headers(method: str, path: str, private_key_str: str, k
 
 async def connect_kalshi_ws(auth_headers: dict, global_state: dict, shutdown_event: asyncio.Event) -> None:
     uri = "wss://external-api-ws.kalshi.com/trade-api/ws/v2"
-    async for websocket in websockets.connect(uri, extra_headers=auth_headers):
+    async for websocket in websockets.connect(uri, additional_headers=auth_headers):
         if shutdown_event.is_set():
             break
         try:
@@ -76,7 +76,7 @@ async def connect_kalshi_ws(auth_headers: dict, global_state: dict, shutdown_eve
         except websockets.ConnectionClosed:
             break
         except Exception as e:
-            print(f"Kalshi WS error: {e}")
+# print(f"Kalshi WS error: {e}")
             break
 
 def parse_kalshi_payload(raw_message: bytes, global_state: dict) -> None:
@@ -119,7 +119,7 @@ def parse_kalshi_payload(raw_message: bytes, global_state: dict) -> None:
 
 
 async def connect_binance_ws(global_state: dict, shutdown_event: asyncio.Event) -> None:
-    uri = "wss://stream.binance.com:9443/ws/btcusdt@depth@100ms"
+    uri = "wss://stream.binance.us:9443/ws/btcusdt@depth@100ms"
     async for websocket in websockets.connect(uri):
         if shutdown_event.is_set():
             break
@@ -133,7 +133,7 @@ async def connect_binance_ws(global_state: dict, shutdown_event: asyncio.Event) 
         except websockets.ConnectionClosed:
             break
         except Exception as e:
-            print(f"Binance WS error: {e}")
+# print(f"Binance WS error: {e}")
             break
 
 
@@ -174,7 +174,7 @@ async def connect_coinbase_ws(global_state: dict, shutdown_event: asyncio.Event)
         except websockets.ConnectionClosed:
             break
         except Exception as e:
-            print(f"Coinbase WS error: {e}")
+# print(f"Coinbase WS error: {e}")
             break
 
 def parse_coinbase_depth(raw_message: bytes, global_state: dict) -> None:
