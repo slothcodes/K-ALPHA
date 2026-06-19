@@ -5,7 +5,6 @@ import os
 import yaml
 import concurrent.futures
 from dotenv import load_dotenv
-import uvloop
 
 from db import init_db, prune_stale_data
 from ingestion import connect_kalshi_ws, connect_binance_ws, connect_coinbase_ws, generate_kalshi_auth_headers, fetch_historical_returns
@@ -48,7 +47,7 @@ def init_system() -> dict:
     execution_mode = config_data.get("EXECUTION_MODE", "SIMULATION")
     config_data["EXECUTION_MODE"] = execution_mode
 
-    process_pool = concurrent.futures.ProcessPoolExecutor(max_workers=4)
+    process_pool = concurrent.futures.ProcessPoolExecutor(max_workers=2)
 
     return config_data
 
@@ -158,9 +157,10 @@ async def main():
     loop = asyncio.get_running_loop()
     shutdown_event = asyncio.Event()
 
-    # Bind signals
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(sig, lambda s=sig: shutdown_handler(s))
+    # Bind signals strictly for UNIX environments to prevent Windows crashes
+    if sys.platform != 'win32':
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            loop.add_signal_handler(sig, lambda s=sig: shutdown_handler(s))
 
     config = init_system()
 
@@ -194,7 +194,6 @@ async def main():
     await graceful_shutdown()
 
 if __name__ == "__main__":
-    asyncio.set_event_loop_policy(uvloop.EventLoopPolicy())
     try:
         asyncio.run(main())
     except KeyboardInterrupt:
