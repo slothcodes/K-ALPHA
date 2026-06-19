@@ -5,6 +5,13 @@ import os
 import yaml
 import concurrent.futures
 from dotenv import load_dotenv
+import logging
+
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(levelname)s - %(message)s',
+    handlers=[logging.FileHandler("bot_errors.log")]
+)
 
 from rich.live import Live
 from rich.layout import Layout
@@ -28,12 +35,13 @@ async def internet_dropout_defender(global_state: dict, shutdown_event: asyncio.
     while not shutdown_event.is_set():
         try:
             async with aiohttp.ClientSession() as session:
-                async with session.get("http://1.1.1.1", timeout=2.0) as resp:
+                async with session.get("https://www.google.com", timeout=2.0) as resp:
                     if resp.status == 200:
                         global_state["NETWORK_OFFLINE"] = False
                     else:
                         global_state["NETWORK_OFFLINE"] = True
-        except Exception:
+        except Exception as e:
+            logging.error(f"Network dropout detected: {e}")
             global_state["NETWORK_OFFLINE"] = True
         await asyncio.sleep(5)
 
@@ -114,8 +122,7 @@ async def execution_router(global_state: dict, config: dict):
         except asyncio.TimeoutError:
             pass
         except Exception as e:
-# print(f"Error in execution router: {e}")
-            pass
+            logging.error(f"Error in execution router: {e}", exc_info=True)
 
 import aiosqlite
 
@@ -170,8 +177,8 @@ async def terminal_ui_loop(global_state: dict, config: dict):
                             if row and row[0] is not None:
                                 gross_pnl = row[0]
                                 num_trades = row[1]
-                except Exception:
-                    pass
+                except Exception as e:
+                    logging.error("Error querying trade_log.db for performance ledger", exc_info=True)
 
             table = Table(title="Performance Ledger")
             table.add_column("Metric", justify="right", style="cyan", no_wrap=True)
@@ -197,14 +204,11 @@ async def graceful_shutdown():
             auth_headers = generate_kalshi_auth_headers("DELETE", "/trade-api/v2/portfolio/orders", kalshi_private_key, kalshi_key_id)
             async with aiohttp.ClientSession() as session:
                 async with session.delete("https://external-api.kalshi.com/trade-api/v2/portfolio/orders", headers=auth_headers) as resp:
-# print(f"Batched cancellation REST command sent to Kalshi. Status: {resp.status}")
-                    pass
+                    logging.info(f"Batched cancellation REST command sent to Kalshi. Status: {resp.status}")
         except Exception as e:
-# print(f"Failed to send cancellation request: {e}")
-            pass
+            logging.error(f"Failed to send cancellation request: {e}", exc_info=True)
     else:
-# print("No Kalshi keys found. Skipping batched cancellation.")
-        pass
+        logging.info("No Kalshi keys found. Skipping batched cancellation.")
 
     if process_pool:
 # print("Shutting down process pool...")
@@ -215,12 +219,11 @@ async def graceful_shutdown():
     try:
         async with aiosqlite.connect("trade_log.db") as db:
             await db.execute("PRAGMA wal_checkpoint(TRUNCATE);")
-# print("Flushed SQLite WAL queue.")
+            logging.info("Flushed SQLite WAL queue.")
     except Exception as e:
-# print(f"Error flushing WAL: {e}")
-        pass
+        logging.error(f"Error flushing WAL: {e}", exc_info=True)
 
-# print("Shutdown complete.")
+    logging.info("Shutdown complete.")
 
 def shutdown_handler(sig=None):
 # print(f"Received signal {sig}. Flagging shutdown...")

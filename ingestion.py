@@ -5,6 +5,7 @@ import orjson
 import numpy as np
 import websockets
 import aiohttp
+import logging
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
@@ -24,7 +25,7 @@ async def fetch_historical_returns() -> np.ndarray:
                 log_returns = np.log(close_prices[1:] / close_prices[:-1])
                 return log_returns
     except Exception as e:
-# print(f"Error fetching historical returns: {e}")
+        logging.error("Error fetching historical returns", exc_info=True)
         return np.array([-0.001, 0.001])
 
 def generate_kalshi_auth_headers(method: str, path: str, private_key_str: str, key_id: str) -> dict:
@@ -76,7 +77,7 @@ async def connect_kalshi_ws(auth_headers: dict, global_state: dict, shutdown_eve
         except websockets.ConnectionClosed:
             break
         except Exception as e:
-# print(f"Kalshi WS error: {e}")
+            logging.error("Kalshi WS error", exc_info=True)
             break
 
 def parse_kalshi_payload(raw_message: bytes, global_state: dict) -> None:
@@ -133,7 +134,7 @@ async def connect_binance_ws(global_state: dict, shutdown_event: asyncio.Event) 
         except websockets.ConnectionClosed:
             break
         except Exception as e:
-# print(f"Binance WS error: {e}")
+            logging.error("Binance WS error", exc_info=True)
             break
 
 
@@ -174,7 +175,7 @@ async def connect_coinbase_ws(global_state: dict, shutdown_event: asyncio.Event)
         except websockets.ConnectionClosed:
             break
         except Exception as e:
-# print(f"Coinbase WS error: {e}")
+            logging.error("Coinbase WS error", exc_info=True)
             break
 
 def parse_coinbase_depth(raw_message: bytes, global_state: dict) -> None:

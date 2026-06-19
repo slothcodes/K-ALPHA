@@ -4,6 +4,7 @@ import random
 import os
 import orjson
 import asyncio
+import logging
 from ingestion import generate_kalshi_auth_headers
 
 async def execute_taker_ioc(ticker: str, prob: float, count: int, mode: str, global_state: dict = None) -> str:
@@ -51,8 +52,8 @@ async def execute_taker_ioc(ticker: str, prob: float, count: int, mode: str, glo
                 async with session.post("https://external-api.kalshi.com/trade-api/v2/portfolio/events/orders", headers=auth_headers, data=orjson.dumps(payload)) as resp:
                     if resp.status in [200, 201]:
                         return client_order_id
-        except Exception:
-            pass
+        except Exception as e:
+            logging.error("Error executing taker IOC", exc_info=True)
 
         return ""
 
@@ -115,8 +116,8 @@ async def post_maker_iceberg(ticker: str, prob: float, count: int, mode: str = "
                         resp_data = await resp.json()
                         order_id = resp_data.get("order", {}).get("order_id", client_order_id)
                         order_ids.append(order_id)
-            except Exception:
-                pass
+            except Exception as e:
+                logging.error("Error posting maker iceberg", exc_info=True)
 
     return order_ids
 
@@ -159,8 +160,8 @@ async def batched_emergency_cancel():
         async with aiohttp.ClientSession() as session:
             async with session.delete("https://external-api.kalshi.com/trade-api/v2/portfolio/orders", headers=auth_headers) as resp:
                 pass
-    except Exception:
-        pass
+    except Exception as e:
+        logging.error("Error in batched emergency cancel", exc_info=True)
 
 async def amend_smart_peg(order_ids: list, new_prob: float, mode: str = "PRODUCTION") -> None:
     if mode == "SIMULATION":
@@ -196,11 +197,10 @@ async def amend_smart_peg(order_ids: list, new_prob: float, mode: str = "PRODUCT
             try:
                 async with session.post(f"https://external-api.kalshi.com{path}", headers=auth_headers, data=orjson.dumps(payload)) as resp:
                     pass
-            except Exception:
-                pass
+            except Exception as e:
+                logging.error(f"Error amending smart peg for order {order_id}", exc_info=True)
 
 import asyncio
-import logging
 
 async def simulate_taker_fill(ticker: str, price: float, volume: int, global_state: dict) -> bool:
     kalshi_orderbook = global_state.get("kalshi_orderbook")
