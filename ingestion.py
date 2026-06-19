@@ -37,7 +37,7 @@ async def fetch_active_btc_market(private_key_str: str, key_id: str) -> tuple[st
                 resp_json = await resp.json()
                 spot = float(resp_json["price"])
 
-        # Fetch 100 Kalshi Markets
+        # Fetch all Kalshi Markets
         all_markets = []
         cursor = None
 
@@ -57,40 +57,57 @@ async def fetch_active_btc_market(private_key_str: str, key_id: str) -> tuple[st
                     if not cursor:
                         break
 
-            if not all_markets:
-                raise ValueError("No active markets found")
+        if not all_markets:
+            raise ValueError("No active markets found")
 
-            # Find closest match
-            closest_market = None
-            min_diff = float("inf")
-            for m in all_markets:
-                ticker = m.get("ticker", "")
-                strike_val = m.get("floor_strike", m.get("strike"))
+        # Filter for strictly 15-minute/intraday contracts (date part > 7 characters)
+        intraday_markets = []
+        for m in all_markets:
+            ticker = m.get("ticker", "")
+            parts = ticker.split("-")
+            # Example: KXBTC-26JUN1910-T...
+            if len(parts) >= 2 and len(parts[1]) > 7:
+                if m.get("close_time"):
+                    intraday_markets.append(m)
 
-                if strike_val is None:
-                    # try to extract from ticker e.g. KXBTC-24AUG18-T60000
-                    parts = ticker.split("-T")
-                    if len(parts) == 2:
-                        try:
-                            strike_val = float(parts[1])
-                        except ValueError:
-                            continue
-                    else:
+        if not intraday_markets:
+            intraday_markets = all_markets
+
+        # Sort by close_time to find the FRONT-MOST expiry window
+        intraday_markets.sort(key=lambda x: x.get("close_time", ""))
+        earliest_close_time = intraday_markets[0].get("close_time")
+
+        # Isolate only the contracts expiring in that exact active window
+        front_markets = [m for m in intraday_markets if m.get("close_time") == earliest_close_time]
+
+        # Find ATM match specifically among these highly active front-markets
+        closest_market = None
+        min_diff = float("inf")
+        for m in front_markets:
+            ticker = m.get("ticker", "")
+            strike_val = m.get("floor_strike", m.get("strike"))
+
+            if strike_val is None:
+                parts = ticker.split("-T")
+                if len(parts) == 2:
+                    try:
+                        strike_val = float(parts[1])
+                    except ValueError:
                         continue
+                else:
+                    continue
 
-                strike = float(strike_val)
-                diff = abs(strike - spot)
-                if diff < min_diff:
-                    min_diff = diff
-                    closest_market = (ticker, strike)
+            strike = float(strike_val)
+            diff = abs(strike - spot)
+            if diff < min_diff:
+                min_diff = diff
+                closest_market = (ticker, strike)
 
-            if closest_market:
-                return closest_market[0], closest_market[1]
-            else:
-                first_market = all_markets[0]
-                ticker = first_market.get("ticker", "KXBTC-DEFAULT")
-                strike = float(first_market.get("floor_strike", first_market.get("strike", 100000.0)))
-                return ticker, strike
+        if closest_market:
+            return closest_market[0], closest_market[1]
+        else:
+            return "KXBTC-DEFAULT", 100000.0
+
     except Exception as e:
         logging.error("Error fetching active BTC market", exc_info=True)
         return "KXBTC-DEFAULT", 100000.0
