@@ -30,7 +30,15 @@ async def fetch_historical_returns() -> np.ndarray:
 
 async def fetch_active_btc_market(private_key_str: str, key_id: str) -> tuple[str, float]:
     try:
-        path = "/trade-api/v2/markets?series_ticker=KXBTC&status=open&limit=5"
+        # Fetch Spot from Binance
+        async with aiohttp.ClientSession() as session:
+            async with session.get("https://api.binance.us/api/v3/ticker/price?symbol=BTCUSDT") as resp:
+                resp.raise_for_status()
+                resp_json = await resp.json()
+                spot = float(resp_json["price"])
+
+        # Fetch 100 Kalshi Markets
+        path = "/trade-api/v2/markets?series_ticker=KXBTC&status=open&limit=100"
         headers = generate_kalshi_auth_headers("GET", path, private_key_str, key_id)
 
         async with aiohttp.ClientSession() as session:
@@ -40,10 +48,38 @@ async def fetch_active_btc_market(private_key_str: str, key_id: str) -> tuple[st
                 markets = data.get("markets", [])
                 if not markets:
                     raise ValueError("No active markets found")
-                first_market = markets[0]
-                ticker = first_market.get("ticker", "KXBTC-DEFAULT")
-                strike = float(first_market.get("floor_strike", first_market.get("strike", 100000.0)))
-                return ticker, strike
+
+                # Find closest match
+                closest_market = None
+                min_diff = float("inf")
+                for m in markets:
+                    ticker = m.get("ticker", "")
+                    strike_val = m.get("floor_strike", m.get("strike"))
+
+                    if strike_val is None:
+                        # try to extract from ticker e.g. KXBTC-24AUG18-T60000
+                        parts = ticker.split("-T")
+                        if len(parts) == 2:
+                            try:
+                                strike_val = float(parts[1])
+                            except ValueError:
+                                continue
+                        else:
+                            continue
+
+                    strike = float(strike_val)
+                    diff = abs(strike - spot)
+                    if diff < min_diff:
+                        min_diff = diff
+                        closest_market = (ticker, strike)
+
+                if closest_market:
+                    return closest_market[0], closest_market[1]
+                else:
+                    first_market = markets[0]
+                    ticker = first_market.get("ticker", "KXBTC-DEFAULT")
+                    strike = float(first_market.get("floor_strike", first_market.get("strike", 100000.0)))
+                    return ticker, strike
     except Exception as e:
         logging.error("Error fetching active BTC market", exc_info=True)
         return "KXBTC-DEFAULT", 100000.0
@@ -103,27 +139,38 @@ async def connect_kalshi_ws(auth_headers: dict, global_state: dict, shutdown_eve
 
 def parse_kalshi_payload(raw_message: bytes, global_state: dict) -> None:
     payload = orjson.loads(raw_message)
-    if payload.get("type") in ["orderbook_delta", "orderbook_snapshot"]:
+    msg_type = payload.get("type")
+
+    if msg_type in ["orderbook_delta", "orderbook_snapshot"]:
         msg = payload.get("msg", {})
         yes_dollars = msg.get("yes_dollars_fp", msg.get("yes_dollars", []))
         no_dollars = msg.get("no_dollars_fp", msg.get("no_dollars", []))
 
-        # Reciprocal Order Book: The true YES Ask is 1.00 - max(no_dollars)
-        # assuming no_dollars are the bids on the "NO" contract.
-        # Prices are represented as integers (cents) in kalshi API, but requirement says:
-        # "All price inputs and volumes transmitted to the Kalshi V2 API must strictly be formatted as fixed-point strings (e.g., "0.5600", "1.00")."
-        # We need to compute 1.00 - max(no_dollars)
+        if msg_type == "orderbook_snapshot":
+            global_state["kalshi_no_book"].clear()
+            for p in no_dollars:
+                try:
+                    price_float = float(p[0])
+                    qty_float = float(p[1])
+                    global_state["kalshi_no_book"][price_float] = qty_float
+                except (ValueError, TypeError, IndexError):
+                    continue
 
-        if no_dollars:
-            max_no_cents = max([p[0] for p in no_dollars]) # assuming [price, quantity]
-            # Kalshi uses cents for WS sometimes, but let's assume they might be integer cents or similar.
-            # Wait, the prompt says yes_dollars and no_dollars arrays.
-            # If they are strings like "0.45", we convert to float.
-            try:
-                max_no_price = max([float(p[0]) for p in no_dollars])
-                yes_ask = 1.00 - max_no_price
-            except (ValueError, TypeError):
-                yes_ask = 1.00
+        elif msg_type == "orderbook_delta":
+            for p in no_dollars:
+                try:
+                    price_float = float(p[0])
+                    qty_float = float(p[1])
+                    if qty_float == 0:
+                        global_state["kalshi_no_book"].pop(price_float, None)
+                    else:
+                        global_state["kalshi_no_book"][price_float] = qty_float
+                except (ValueError, TypeError, IndexError):
+                    continue
+
+        if global_state["kalshi_no_book"]:
+            max_no_price = max(global_state["kalshi_no_book"].keys())
+            yes_ask = 1.00 - max_no_price
         else:
             yes_ask = 1.00
 
@@ -133,7 +180,7 @@ def parse_kalshi_payload(raw_message: bytes, global_state: dict) -> None:
             "yes_dollars": yes_dollars,
             "no_dollars": no_dollars
         }
-    elif payload.get("type") == "cfbenchmarks_value":
+    elif msg_type == "cfbenchmarks_value":
         global_state["kalshi_cfbenchmarks"] = {
             "timestamp": time.time(),
             "value": payload.get("msg", {}).get("value")

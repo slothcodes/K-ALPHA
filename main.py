@@ -30,7 +30,8 @@ global_state = {
     "current_obi": 0.0,
     "NETWORK_OFFLINE": False,
     "target_ticker": "",
-    "target_strike": 0.0
+    "target_strike": 0.0,
+    "kalshi_no_book": {}
 }
 
 async def internet_dropout_defender(global_state: dict, shutdown_event: asyncio.Event):
