@@ -103,10 +103,10 @@ async def connect_kalshi_ws(auth_headers: dict, global_state: dict, shutdown_eve
 
 def parse_kalshi_payload(raw_message: bytes, global_state: dict) -> None:
     payload = orjson.loads(raw_message)
-    if payload.get("type") == "orderbook_delta":
+    if payload.get("type") in ["orderbook_delta", "orderbook_snapshot"]:
         msg = payload.get("msg", {})
-        yes_dollars = msg.get("yes_dollars", [])
-        no_dollars = msg.get("no_dollars", [])
+        yes_dollars = msg.get("yes_dollars_fp", msg.get("yes_dollars", []))
+        no_dollars = msg.get("no_dollars_fp", msg.get("no_dollars", []))
 
         # Reciprocal Order Book: The true YES Ask is 1.00 - max(no_dollars)
         # assuming no_dollars are the bids on the "NO" contract.
