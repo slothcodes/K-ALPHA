@@ -26,7 +26,8 @@ global_state = {
     "kalshi_orderbook": None,
     "kalshi_cfbenchmarks": None,
     "binance_depth": None,
-    "coinbase_spot": None,
+    "coinbase_spot": 0.0,
+    "current_obi": 0.0,
     "NETWORK_OFFLINE": False
 }
 

@@ -63,7 +63,8 @@ async def connect_kalshi_ws(auth_headers: dict, global_state: dict, shutdown_eve
                 "id": 1,
                 "cmd": "subscribe",
                 "params": {
-                    "channels": ["orderbook_delta", "cfbenchmarks_value"]
+                    "channels": ["orderbook_delta", "cfbenchmarks_value"],
+                    "market_tickers": ["BTC-100000"]
                 }
             }
             await websocket.send(orjson.dumps(subscribe_msg).decode('utf-8'))
@@ -117,6 +118,8 @@ def parse_kalshi_payload(raw_message: bytes, global_state: dict) -> None:
             "timestamp": time.time(),
             "value": payload.get("msg", {}).get("value")
         }
+    else:
+        logging.info(f"Kalshi payload: {payload}")
 
 
 async def connect_binance_ws(global_state: dict, shutdown_event: asyncio.Event) -> None:
@@ -143,6 +146,9 @@ def parse_binance_depth(raw_message: bytes, global_state: dict) -> None:
 
     bids = payload.get("b", [])[:10]
     asks = payload.get("a", [])[:10]
+
+    if not bids and not asks:
+        logging.info(f"Binance payload: {payload}")
 
     bids_arr = np.array(bids, dtype=float)
     asks_arr = np.array(asks, dtype=float)
@@ -181,6 +187,8 @@ async def connect_coinbase_ws(global_state: dict, shutdown_event: asyncio.Event)
 def parse_coinbase_depth(raw_message: bytes, global_state: dict) -> None:
     payload = orjson.loads(raw_message)
     events = payload.get("events", [])
+    if not events:
+        logging.info(f"Coinbase payload: {payload}")
     for event in events:
         updates = event.get("updates", [])
         if not updates:
